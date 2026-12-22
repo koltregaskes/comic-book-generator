@@ -295,6 +295,20 @@ describe('comic-book creative project package', () => {
     assert.equal(manifest.approvalPromotions[0]?.reason, 'Already approved for publishing handoff.')
   })
 
+  it('keeps publishing at NO-GO when one page has no panels', () => {
+    const project = promoteAssetForPublishing(traceableComicBookProject, 'asset-1')
+    const manifest = buildPublishingPackageManifest({
+      ...project,
+      scenes: [
+        ...project.scenes,
+        createPage({ id: 'empty-page', pageNumber: 2, panels: [] }),
+      ],
+    })
+
+    assert.equal(manifest.readiness.goNoGo, 'NO-GO')
+    assert.equal(manifest.reviewChecklist.find((item) => item.id === 'comic-video-import-data')?.status, 'needs-work')
+  })
+
   it('parses publishing manifests and rejects non-publishing artifacts', () => {
     const manifest = buildPublishingPackageManifest(traceableComicBookProject, '2026-04-27T02:05:00.000Z')
 

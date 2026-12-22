@@ -547,9 +547,8 @@ export function buildPublishingPackageManifest(
   const hasReviewNotes = project.metrics.reviewFocus.length > 0 || project.notes.length > 0
   const hasVideoImportData =
     queueHandoff.comicVideoImport.pageCount > 0 &&
-    queueHandoff.comicVideoImport.panelCount > 0 &&
-    queueHandoff.comicVideoImport.pages.every((page) =>
-      page.panels.every((panel) => panel.action.trim() && panel.prompt.trim()),
+    queueHandoff.comicVideoImport.pages.every(
+      (page) => page.panels.length > 0 && page.panels.every((panel) => panel.action.trim() && panel.prompt.trim()),
     )
   const allAssetsApproved =
     queueHandoff.summary.totalAssets > 0 &&
@@ -585,7 +584,7 @@ export function buildPublishingPackageManifest(
       'Comic-video import data is usable',
       hasVideoImportData,
       'Pages and panels include action and prompt data for downstream video import.',
-      'Add page, panel, action, and prompt details before comic-video import.',
+      'Give every page at least one panel and fill in each panel\'s action and prompt before comic-video import.',
     ),
     checklistItem(
       'review-notes',
