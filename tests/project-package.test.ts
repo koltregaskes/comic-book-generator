@@ -8,7 +8,9 @@ import {
   createComicBookProject,
   createPage,
   createPanel,
+  duplicatePage,
   formatPanelCount,
+  insertDuplicatePage,
   parsePublishingPackageManifest,
   parseQueueHandoffPackage,
   parseProjectPackage,
@@ -277,6 +279,73 @@ describe('comic-book creative project package', () => {
       manifest.exportManifest.artifacts.some((artifact) => artifact.filename === 'neon-tomb-issue-one-publishing-package.json'),
       true,
     )
+  })
+
+  it('duplicates a page with new ids and the same panel content', () => {
+    const page = createPage({
+      id: 'page-vault',
+      pageNumber: 2,
+      title: 'Vault',
+      summary: 'The door opens.',
+      location: 'Archive',
+      turnMoment: 'The lock fails.',
+      dialogueNotes: 'Whisper.',
+      letteringNotes: 'Small balloons.',
+      panels: [
+        createPanel({
+          id: 'panel-lock',
+          panelNumber: 1,
+          framing: 'close',
+          action: 'Hand on the lock.',
+          dialogue: 'Now.',
+          caption: 'Below.',
+          prompt: 'Close-up hand.',
+        }),
+      ],
+    })
+    const copy = duplicatePage(page)
+
+    assert.notEqual(copy.id, page.id)
+    assert.equal(copy.pageNumber, 3)
+    assert.equal(copy.title, page.title)
+    assert.equal(copy.summary, page.summary)
+    assert.equal(copy.location, page.location)
+    assert.equal(copy.turnMoment, page.turnMoment)
+    assert.equal(copy.dialogueNotes, page.dialogueNotes)
+    assert.equal(copy.letteringNotes, page.letteringNotes)
+    assert.equal(copy.panelCount, 1)
+    assert.equal(copy.panels.length, 1)
+    assert.notEqual(copy.panels[0]?.id, page.panels[0]?.id)
+    assert.equal(copy.panels[0]?.action, 'Hand on the lock.')
+    assert.equal(copy.panels[0]?.dialogue, 'Now.')
+    assert.equal(copy.panels[0]?.caption, 'Below.')
+    assert.equal(copy.panels[0]?.prompt, 'Close-up hand.')
+    page.panels[0]!.action = 'changed'
+    assert.equal(copy.panels[0]?.action, 'Hand on the lock.')
+  })
+
+  it('inserts the duplicate after its scene without colliding with author-edited page numbers', () => {
+    const scenes = [3, 1, 2, 8].map((pageNumber) => createPage({ id: `page-${pageNumber}`, pageNumber }))
+    const source = scenes[1]!
+    const copy = duplicatePage(source)
+    const inserted = insertDuplicatePage(scenes, source.id, copy)
+    const project = createComicBookProject('Authored Page Numbers', { scenes: inserted })
+    const exported = parseProjectPackage(JSON.stringify(project)).scenes
+
+    assert.deepEqual(exported.map((page) => page.id), ['page-3', 'page-1', copy.id, 'page-2', 'page-8'])
+    assert.deepEqual(exported.map((page) => page.pageNumber), [4, 1, 2, 3, 8])
+    assert.deepEqual(scenes.map((page) => page.pageNumber), [3, 1, 2, 8])
+    assert.equal(insertDuplicatePage(scenes, 'deleted-page', copy), scenes)
+  })
+
+  it('keeps legacy page labels intact when duplication would preserve invalid or colliding labels', () => {
+    for (const pageNumbers of [[1, 2, 2, 8], [1, 1, 2, 8], [1, 1.5, 2, 8], [-1, 1, 2, 8]]) {
+      const scenes = pageNumbers.map((pageNumber) => createPage({ pageNumber }))
+      const source = scenes[0]!
+
+      assert.equal(insertDuplicatePage(scenes, source.id, duplicatePage(source)), scenes)
+      assert.deepEqual(scenes.map((page) => page.pageNumber), pageNumbers)
+    }
   })
 
   it('promotes reviewed assets into a GO publishing manifest without live connectors', () => {

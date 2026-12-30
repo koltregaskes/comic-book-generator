@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type RefCallback } from 'react'
 import {
   addPanelToPage,
   buildPublishingPackageManifest,
@@ -7,12 +7,15 @@ import {
   createCharacter,
   createOutput,
   createPage,
+  duplicatePage,
+  insertDuplicatePage,
   createPanel,
   createPromptPack,
   exportPublishingPackageManifest,
   exportProjectPackage,
   exportQueueHandoffPackage,
   formatPanelCount,
+  hasUniquePageNumbers,
   parseProjectPackage,
   promoteAssetForPublishing,
   removePanelFromPage,
@@ -109,6 +112,8 @@ function App() {
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(initialProject.assets[0]?.id ?? null)
   const [importMessage, setImportMessage] = useState('Ready')
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const duplicateRequestPageId = useRef<string | null>(null)
+  const duplicateFocusPageId = useRef<string | null>(null)
 
   const persist = (nextProject: ComicBookProjectPackage) => {
     setProject(nextProject)
@@ -126,6 +131,15 @@ function App() {
   }
 
   useEffect(() => {
+    const copyId = duplicateRequestPageId.current
+    if (copyId) {
+      duplicateRequestPageId.current = null
+      if (project.scenes.some((page) => page.id === copyId)) {
+        duplicateFocusPageId.current = copyId
+        setSelectedPageId(copyId)
+        return
+      }
+    }
     if (!selectedPageId && project.scenes[0]?.id) {
       setSelectedPageId(project.scenes[0].id)
     } else if (selectedPageId && !project.scenes.some((page) => page.id === selectedPageId)) {
@@ -302,19 +316,41 @@ function App() {
 
   const addPage = () => {
     const nextPage = createPage({
-      pageNumber: project.scenes.length + 1,
-      title: `Page ${project.scenes.length + 1}`,
       summary: 'Describe the story beat, reveal, or emotional change on this page.',
       panels: [createPanel({ panelNumber: 1 })],
     })
 
-    updateProject((current) => ({
-      ...current,
-      scenes: [...current.scenes, nextPage],
-      updatedAt: new Date().toISOString(),
-    }))
+    updateProject((current) => {
+      const occupied = new Set(current.scenes.map((page) => page.pageNumber))
+      let pageNumber = current.scenes.length + 1
+      while (occupied.has(pageNumber)) pageNumber += 1
+
+      return {
+        ...current,
+        scenes: [...current.scenes, { ...nextPage, pageNumber, title: `Page ${pageNumber}` }],
+        updatedAt: new Date().toISOString(),
+      }
+    })
     setSelectedPageId(nextPage.id)
     setActiveSection('pages')
+  }
+
+  const duplicateSelectedPage = () => {
+    if (!selectedPage || duplicateRequestPageId.current || !hasUniquePageNumbers(project.scenes)) return
+
+    const copy = duplicatePage(selectedPage)
+    duplicateRequestPageId.current = copy.id
+
+    updateProject((current) => {
+      const scenes = insertDuplicatePage(current.scenes, selectedPage.id, copy)
+      if (scenes === current.scenes) return current
+
+      return {
+        ...current,
+        scenes,
+        updatedAt: new Date().toISOString(),
+      }
+    })
   }
 
   const addPanel = (pageId: string) => {
@@ -848,6 +884,14 @@ function App() {
                     }
                     onAddPanel={() => addPanel(selectedPage.id)}
                     onRemovePanel={(panelId) => removePanel(selectedPage.id, panelId)}
+                    onDuplicate={duplicateSelectedPage}
+                    canDuplicate={hasUniquePageNumbers(project.scenes)}
+                    duplicateButtonRef={(button) => {
+                      if (button && duplicateFocusPageId.current === selectedPage.id) {
+                        duplicateFocusPageId.current = null
+                        button.focus({ preventScroll: true })
+                      }
+                    }}
                     onUpdatePanel={(panelId, patch) =>
                       updatePanel(project, selectedPage.id, panelId, persist, patch)
                     }
@@ -1456,6 +1500,9 @@ type PageWorkbenchProps = {
   onRemove: () => void
   onAddPanel: () => void
   onRemovePanel: (panelId: string) => void
+  onDuplicate: () => void
+  canDuplicate: boolean
+  duplicateButtonRef: RefCallback<HTMLButtonElement>
   onUpdatePanel: (panelId: string, patch: Partial<ComicPanel>) => void
 }
 
@@ -1465,9 +1512,13 @@ function PageWorkbench({
   onRemove,
   onAddPanel,
   onRemovePanel,
+  onDuplicate,
+  canDuplicate,
+  duplicateButtonRef,
   onUpdatePanel,
 }: PageWorkbenchProps) {
   const [activeMode, setActiveMode] = useState<PageWorkbenchMode>('brief')
+  const duplicateHelpId = useId()
 
   const workbenchModes: { id: PageWorkbenchMode; label: string; caption: string }[] = [
     { id: 'brief', label: 'Page Brief', caption: 'Story turn, layout, and direction' },
@@ -1477,21 +1528,33 @@ function PageWorkbench({
 
   return (
     <article className="workbench-card">
-      <div className="card-toolbar">
+      <div className="card-toolbar workbench-toolbar">
         <div>
           <strong>{page.title}</strong>
           <p className="card-caption">
-            Page {page.pageNumber} · {page.panels.length} panel beats
+            Page {page.pageNumber} · {page.panels.length} {page.panels.length === 1 ? 'panel' : 'panels'}
           </p>
         </div>
         <div className="inline-actions">
           <button className="secondary tiny" onClick={onAddPanel}>
             Add Panel
           </button>
+          <button
+            className="secondary tiny"
+            onClick={onDuplicate}
+            ref={duplicateButtonRef}
+            aria-disabled={!canDuplicate}
+            aria-describedby={canDuplicate ? undefined : duplicateHelpId}
+          >
+            Duplicate Page
+          </button>
           <button className="ghost tiny" onClick={onRemove}>
             Remove Page
           </button>
         </div>
+        {!canDuplicate ? (
+          <p className="card-caption" id={duplicateHelpId}>Give each page a different positive whole number before duplicating.</p>
+        ) : null}
       </div>
 
       <div className="workbench-summary-strip">

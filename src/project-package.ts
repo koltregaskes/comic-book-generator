@@ -268,6 +268,59 @@ export function createPanel(partial?: Partial<ComicPanel>): ComicPanel {
   }
 }
 
+export function duplicatePage(page: ComicPage): ComicPage {
+  return createPage({
+    pageNumber: page.pageNumber + 1,
+    title: page.title,
+    summary: page.summary,
+    location: page.location,
+    turnMoment: page.turnMoment,
+    dialogueNotes: page.dialogueNotes,
+    letteringNotes: page.letteringNotes,
+    panels: page.panels.map((panel) =>
+      createPanel({
+        panelNumber: panel.panelNumber,
+        framing: panel.framing,
+        action: panel.action,
+        dialogue: panel.dialogue,
+        caption: panel.caption,
+        prompt: panel.prompt,
+      }),
+    ),
+  })
+}
+
+export function hasUniquePageNumbers(scenes: ComicPage[]): boolean {
+  return scenes.every((page) => Number.isSafeInteger(page.pageNumber) && page.pageNumber > 0) &&
+    new Set(scenes.map((page) => page.pageNumber)).size === scenes.length
+}
+
+export function insertDuplicatePage(scenes: ComicPage[], sourceId: string, copy: ComicPage): ComicPage[] {
+  const index = scenes.findIndex((page) => page.id === sourceId)
+  const source = scenes[index]
+  if (!source || !hasUniquePageNumbers(scenes)) return scenes
+
+  const occupied = new Set(scenes.map((page) => page.pageNumber))
+  const preferred = source.pageNumber + 1
+  let gap = preferred
+  while (Number.isSafeInteger(gap) && occupied.has(gap)) gap += 1
+
+  // Scene order and edited page numbers are independent. Move only the contiguous numbers needed to make room.
+  const canShift = preferred >= 1 && Number.isSafeInteger(preferred) && Number.isSafeInteger(gap)
+  let pageNumber = preferred
+  if (!canShift) {
+    pageNumber = 1
+    while (occupied.has(pageNumber)) pageNumber += 1
+  }
+  const result = scenes.map((page) =>
+    canShift && Number.isSafeInteger(page.pageNumber) && page.pageNumber >= preferred && page.pageNumber < gap
+      ? { ...page, pageNumber: page.pageNumber + 1 }
+      : page,
+  )
+  result.splice(index + 1, 0, { ...copy, pageNumber })
+  return result
+}
+
 export function createPage(partial?: Partial<ComicPage>): ComicPage {
   const panels = Array.isArray(partial?.panels) ? partial.panels.map((panel) => createPanel(panel)) : []
 
