@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type RefCallback } from 'react'
 import {
+  addPanelToPage,
   buildPublishingPackageManifest,
   buildQueueHandoffPackage,
   createAsset,
@@ -7,14 +8,17 @@ import {
   createOutput,
   createPage,
   duplicatePage,
+  insertDuplicatePage,
   createPanel,
   createPromptPack,
   exportPublishingPackageManifest,
   exportProjectPackage,
   exportQueueHandoffPackage,
   formatPanelCount,
+  hasUniquePageNumbers,
   parseProjectPackage,
   promoteAssetForPublishing,
+  removePanelFromPage,
   slugify,
   type CharacterProfile,
   type ComicAsset,
@@ -67,11 +71,34 @@ function loadInitialProject() {
   }
 }
 
-function splitLines(value: string) {
-  return value
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
+function notesFromEditor(value: string) {
+  if (value === '') {
+    return []
+  }
+
+  return value.split('\n')
+}
+
+function cleanNotes(notes: string[]) {
+  return notes.map((note) => note.trim()).filter(Boolean)
+}
+
+function traceabilityMessage(item: {
+  traceabilityStatus: 'linked' | 'missing-prompt-pack' | 'target-mismatch'
+  promptPackLabel: string
+  targetAsset: string
+  label: string
+}) {
+  if (item.traceabilityStatus === 'linked') {
+    return item.promptPackLabel ? `Linked to ${item.promptPackLabel}.` : 'Linked to a prompt pack.'
+  }
+
+  if (item.traceabilityStatus === 'missing-prompt-pack') {
+    return 'Blocked: choose a prompt pack so this asset stays traceable.'
+  }
+
+  const packName = item.promptPackLabel || 'The linked prompt pack'
+  return `Blocked: ${packName} targets "${item.targetAsset}", not "${item.label}".`
 }
 
 function App() {
@@ -85,6 +112,8 @@ function App() {
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(initialProject.assets[0]?.id ?? null)
   const [importMessage, setImportMessage] = useState('Ready')
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const duplicateRequestPageId = useRef<string | null>(null)
+  const duplicateFocusPageId = useRef<string | null>(null)
 
   const persist = (nextProject: ComicBookProjectPackage) => {
     setProject(nextProject)
@@ -102,6 +131,15 @@ function App() {
   }
 
   useEffect(() => {
+    const copyId = duplicateRequestPageId.current
+    if (copyId) {
+      duplicateRequestPageId.current = null
+      if (project.scenes.some((page) => page.id === copyId)) {
+        duplicateFocusPageId.current = copyId
+        setSelectedPageId(copyId)
+        return
+      }
+    }
     if (!selectedPageId && project.scenes[0]?.id) {
       setSelectedPageId(project.scenes[0].id)
     } else if (selectedPageId && !project.scenes.some((page) => page.id === selectedPageId)) {
@@ -128,8 +166,13 @@ function App() {
   const selectedPage = project.scenes.find((page) => page.id === selectedPageId) ?? null
   const selectedPrompt = project.prompts.find((prompt) => prompt.id === selectedPromptId) ?? null
   const selectedAsset = project.assets.find((asset) => asset.id === selectedAssetId) ?? null
+  const assetLabels = Array.from(
+    new Set(project.assets.map((asset) => asset.label.trim()).filter(Boolean)),
+  )
   const queueHandoff = useMemo(() => buildQueueHandoffPackage(project), [project])
   const publishingManifest = useMemo(() => buildPublishingPackageManifest(project), [project])
+  const selectedAssetHandoff =
+    selectedAsset ? queueHandoff.items.find((item) => item.id === selectedAsset.id) ?? null : null
 
   const metrics = useMemo(() => {
     const totalPanels = project.scenes.reduce((sum, page) => sum + page.panels.length, 0)
@@ -273,58 +316,56 @@ function App() {
 
   const addPage = () => {
     const nextPage = createPage({
-      pageNumber: project.scenes.length + 1,
-      title: `Page ${project.scenes.length + 1}`,
       summary: 'Describe the story beat, reveal, or emotional change on this page.',
       panels: [createPanel({ panelNumber: 1 })],
     })
 
-    updateProject((current) => ({
-      ...current,
-      scenes: [...current.scenes, nextPage],
-      updatedAt: new Date().toISOString(),
-    }))
+    updateProject((current) => {
+      const occupied = new Set(current.scenes.map((page) => page.pageNumber))
+      let pageNumber = current.scenes.length + 1
+      while (occupied.has(pageNumber)) pageNumber += 1
+
+      return {
+        ...current,
+        scenes: [...current.scenes, { ...nextPage, pageNumber, title: `Page ${pageNumber}` }],
+        updatedAt: new Date().toISOString(),
+      }
+    })
     setSelectedPageId(nextPage.id)
     setActiveSection('pages')
   }
 
   const duplicateSelectedPage = () => {
-    if (!selectedPage) return
+    if (!selectedPage || duplicateRequestPageId.current || !hasUniquePageNumbers(project.scenes)) return
 
-    const copy = duplicatePage(selectedPage, selectedPage.pageNumber + 1)
+    const copy = duplicatePage(selectedPage)
+    duplicateRequestPageId.current = copy.id
 
     updateProject((current) => {
-      const index = current.scenes.findIndex((page) => page.id === selectedPage.id)
-      if (index < 0) return current
+      const scenes = insertDuplicatePage(current.scenes, selectedPage.id, copy)
+      if (scenes === current.scenes) return current
 
       return {
         ...current,
-        scenes: [
-          ...current.scenes.slice(0, index + 1),
-          copy,
-          ...current.scenes.slice(index + 1).map((page) => ({
-            ...page,
-            pageNumber: page.pageNumber + 1,
-          })),
-        ],
+        scenes,
         updatedAt: new Date().toISOString(),
       }
     })
-    setSelectedPageId(copy.id)
-    setActiveSection('pages')
   }
 
   const addPanel = (pageId: string) => {
     updateProject((current) => ({
       ...current,
+      scenes: current.scenes.map((page) => (page.id === pageId ? addPanelToPage(page) : page)),
+      updatedAt: new Date().toISOString(),
+    }))
+  }
+
+  const removePanel = (pageId: string, panelId: string) => {
+    updateProject((current) => ({
+      ...current,
       scenes: current.scenes.map((page) =>
-        page.id === pageId
-          ? {
-              ...page,
-              panels: [...page.panels, createPanel({ panelNumber: page.panels.length + 1 })],
-              panelCount: page.panels.length + 1,
-            }
-          : page,
+        page.id === pageId ? removePanelFromPage(page, panelId) : page,
       ),
       updatedAt: new Date().toISOString(),
     }))
@@ -842,7 +883,15 @@ function App() {
                       }))
                     }
                     onAddPanel={() => addPanel(selectedPage.id)}
+                    onRemovePanel={(panelId) => removePanel(selectedPage.id, panelId)}
                     onDuplicate={duplicateSelectedPage}
+                    canDuplicate={hasUniquePageNumbers(project.scenes)}
+                    duplicateButtonRef={(button) => {
+                      if (button && duplicateFocusPageId.current === selectedPage.id) {
+                        duplicateFocusPageId.current = null
+                        button.focus({ preventScroll: true })
+                      }
+                    }}
                     onUpdatePanel={(panelId, patch) =>
                       updatePanel(project, selectedPage.id, panelId, persist, patch)
                     }
@@ -939,10 +988,19 @@ function App() {
                     <Field
                       label="Target asset"
                       value={selectedPrompt.targetAsset}
+                      suggestions={assetLabels}
+                      suggestionListId="asset-label-suggestions"
                       onChange={(value) =>
                         updatePrompt(project, selectedPrompt.id, persist, { targetAsset: value })
                       }
                     />
+                    {selectedPrompt.targetAsset.trim() &&
+                    !assetLabels.includes(selectedPrompt.targetAsset.trim()) ? (
+                      <p className="card-caption">
+                        No queued asset uses this target label. Match it to an asset label to clear a
+                        target mismatch.
+                      </p>
+                    ) : null}
                     <TextArea
                       label="Cover prompt"
                       value={selectedPrompt.coverPrompt}
@@ -1026,18 +1084,24 @@ function App() {
               </article>
               <div className="pages-layout">
                 <div className="page-browser">
-                  {project.assets.map((asset) => (
-                    <button
-                      key={asset.id}
-                      className={`page-chip ${selectedAssetId === asset.id ? 'is-selected' : ''}`}
-                      onClick={() => setSelectedAssetId(asset.id)}
-                    >
-                      <strong>{asset.label}</strong>
-                      <span>
-                        {asset.source} · {asset.status}
-                      </span>
-                    </button>
-                  ))}
+                  {project.assets.map((asset) => {
+                    const handoffItem = queueHandoff.items.find((item) => item.id === asset.id)
+                    const blocked = handoffItem?.traceabilityStatus !== 'linked'
+
+                    return (
+                      <button
+                        key={asset.id}
+                        className={`page-chip ${selectedAssetId === asset.id ? 'is-selected' : ''}`}
+                        onClick={() => setSelectedAssetId(asset.id)}
+                      >
+                        <strong>{asset.label}</strong>
+                        <span>
+                          {asset.source} · {asset.status}
+                          {blocked ? ' · blocked' : ''}
+                        </span>
+                      </button>
+                    )
+                  })}
                 </div>
 
                 {selectedAsset ? (
@@ -1077,6 +1141,9 @@ function App() {
                         </button>
                       </div>
                     </div>
+                    {selectedAssetHandoff ? (
+                      <p className="card-caption">{traceabilityMessage(selectedAssetHandoff)}</p>
+                    ) : null}
                     <div className="field-grid">
                       <Field
                         label="Label"
@@ -1107,13 +1174,28 @@ function App() {
                       />
                     </div>
                     <div className="field-grid">
-                      <Field
-                        label="Prompt pack link"
-                        value={selectedAsset.promptPackId}
-                        onChange={(value) =>
-                          updateAsset(project, selectedAsset.id, persist, { promptPackId: value })
-                        }
-                      />
+                      <label className="field">
+                        <span>Prompt pack link</span>
+                        <select
+                          value={selectedAsset.promptPackId}
+                          onChange={(event) =>
+                            updateAsset(project, selectedAsset.id, persist, {
+                              promptPackId: event.target.value,
+                            })
+                          }
+                        >
+                          <option value="">Unlinked</option>
+                          {project.prompts.map((prompt) => (
+                            <option key={prompt.id} value={prompt.id}>
+                              {prompt.label} · {prompt.status}
+                            </option>
+                          ))}
+                          {selectedAsset.promptPackId &&
+                          !project.prompts.some((prompt) => prompt.id === selectedAsset.promptPackId) ? (
+                            <option value={selectedAsset.promptPackId}>Missing prompt pack</option>
+                          ) : null}
+                        </select>
+                      </label>
                       <Field
                         label="Delivery lane"
                         value={selectedAsset.deliveryLane}
@@ -1275,9 +1357,27 @@ function App() {
                   onChange={(value) =>
                     updateProject((current) => ({
                       ...current,
-                      notes: splitLines(value),
+                      notes: notesFromEditor(value),
                       updatedAt: new Date().toISOString(),
                     }))
+                  }
+                  onBlur={() =>
+                    updateProject((current) => {
+                      const notes = cleanNotes(current.notes)
+                      const unchanged =
+                        notes.length === current.notes.length &&
+                        notes.every((note, index) => note === current.notes[index])
+
+                      if (unchanged) {
+                        return current
+                      }
+
+                      return {
+                        ...current,
+                        notes,
+                        updatedAt: new Date().toISOString(),
+                      }
+                    })
                   }
                 />
               </div>
@@ -1360,7 +1460,7 @@ function App() {
         ref={fileInputRef}
         className="hidden-file-input"
         type="file"
-        accept="application/json"
+        accept="application/json,.json"
         onChange={handleImport}
       />
     </div>
@@ -1399,12 +1499,26 @@ type PageWorkbenchProps = {
   onChange: (patch: Partial<ComicPage>) => void
   onRemove: () => void
   onAddPanel: () => void
+  onRemovePanel: (panelId: string) => void
   onDuplicate: () => void
+  canDuplicate: boolean
+  duplicateButtonRef: RefCallback<HTMLButtonElement>
   onUpdatePanel: (panelId: string, patch: Partial<ComicPanel>) => void
 }
 
-function PageWorkbench({ page, onChange, onRemove, onAddPanel, onDuplicate, onUpdatePanel }: PageWorkbenchProps) {
+function PageWorkbench({
+  page,
+  onChange,
+  onRemove,
+  onAddPanel,
+  onRemovePanel,
+  onDuplicate,
+  canDuplicate,
+  duplicateButtonRef,
+  onUpdatePanel,
+}: PageWorkbenchProps) {
   const [activeMode, setActiveMode] = useState<PageWorkbenchMode>('brief')
+  const duplicateHelpId = useId()
 
   const workbenchModes: { id: PageWorkbenchMode; label: string; caption: string }[] = [
     { id: 'brief', label: 'Page Brief', caption: 'Story turn, layout, and direction' },
@@ -1414,24 +1528,33 @@ function PageWorkbench({ page, onChange, onRemove, onAddPanel, onDuplicate, onUp
 
   return (
     <article className="workbench-card">
-      <div className="card-toolbar">
+      <div className="card-toolbar workbench-toolbar">
         <div>
           <strong>{page.title}</strong>
           <p className="card-caption">
-            Page {page.pageNumber} · {page.panels.length} panel beats
+            Page {page.pageNumber} · {page.panels.length} {page.panels.length === 1 ? 'panel' : 'panels'}
           </p>
         </div>
         <div className="inline-actions">
           <button className="secondary tiny" onClick={onAddPanel}>
             Add Panel
           </button>
-          <button className="secondary tiny" onClick={onDuplicate}>
+          <button
+            className="secondary tiny"
+            onClick={onDuplicate}
+            ref={duplicateButtonRef}
+            aria-disabled={!canDuplicate}
+            aria-describedby={canDuplicate ? undefined : duplicateHelpId}
+          >
             Duplicate Page
           </button>
           <button className="ghost tiny" onClick={onRemove}>
             Remove Page
           </button>
         </div>
+        {!canDuplicate ? (
+          <p className="card-caption" id={duplicateHelpId}>Give each page a different positive whole number before duplicating.</p>
+        ) : null}
       </div>
 
       <div className="workbench-summary-strip">
@@ -1502,6 +1625,12 @@ function PageWorkbench({ page, onChange, onRemove, onAddPanel, onDuplicate, onUp
           <div className="panel-grid">
             {page.panels.map((panel) => (
               <div className="panel-card" key={panel.id}>
+                <div className="card-toolbar">
+                  <strong>Panel {panel.panelNumber}</strong>
+                  <button className="ghost tiny" onClick={() => onRemovePanel(panel.id)} type="button">
+                    Remove Panel
+                  </button>
+                </div>
                 <div className="field-grid">
                   <Field
                     label="Panel #"
@@ -1551,8 +1680,13 @@ function PageWorkbench({ page, onChange, onRemove, onAddPanel, onDuplicate, onUp
             {page.panels.map((panel) => (
               <div className="panel-card" key={panel.id}>
                 <div className="subsection-heading">
-                  <span>Panel {panel.panelNumber}</span>
-                  <strong>{panel.framing || 'Set framing'}</strong>
+                  <span>
+                    Panel {panel.panelNumber}
+                    {panel.framing ? ` · ${panel.framing}` : ''}
+                  </span>
+                  <button className="ghost tiny" onClick={() => onRemovePanel(panel.id)} type="button">
+                    Remove Panel
+                  </button>
                 </div>
                 <TextArea
                   label="Dialogue"
@@ -1701,9 +1835,22 @@ type FieldProps = {
   onChange: (value: string) => void
   type?: 'text' | 'number'
   disabled?: boolean
+  suggestions?: readonly string[]
+  suggestionListId?: string
 }
 
-function Field({ label, value, onChange, type = 'text', disabled = false }: FieldProps) {
+function Field({
+  label,
+  value,
+  onChange,
+  type = 'text',
+  disabled = false,
+  suggestions,
+  suggestionListId,
+}: FieldProps) {
+  const suggestionList = suggestions ?? []
+  const listId = suggestionList.length > 0 ? suggestionListId ?? 'field-suggestions' : undefined
+
   return (
     <label className="field">
       <span>{label}</span>
@@ -1711,8 +1858,16 @@ function Field({ label, value, onChange, type = 'text', disabled = false }: Fiel
         type={type}
         value={value}
         disabled={disabled}
+        list={listId}
         onChange={(event) => onChange(event.target.value)}
       />
+      {listId ? (
+        <datalist id={listId}>
+          {suggestionList.map((suggestion) => (
+            <option key={suggestion} value={suggestion} />
+          ))}
+        </datalist>
+      ) : null}
     </label>
   )
 }
@@ -1746,13 +1901,19 @@ type TextAreaProps = {
   label: string
   value: string
   onChange: (value: string) => void
+  onBlur?: () => void
 }
 
-function TextArea({ label, value, onChange }: TextAreaProps) {
+function TextArea({ label, value, onChange, onBlur }: TextAreaProps) {
   return (
     <label className="field field-textarea">
       <span>{label}</span>
-      <textarea rows={5} value={value} onChange={(event) => onChange(event.target.value)} />
+      <textarea
+        rows={5}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        onBlur={onBlur}
+      />
     </label>
   )
 }

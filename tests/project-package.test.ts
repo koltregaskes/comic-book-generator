@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import {
+  addPanelToPage,
   buildPublishingPackageManifest,
   buildQueueHandoffPackage,
   createComicBookProject,
@@ -9,10 +10,12 @@ import {
   createPanel,
   duplicatePage,
   formatPanelCount,
+  insertDuplicatePage,
   parsePublishingPackageManifest,
   parseQueueHandoffPackage,
   parseProjectPackage,
   promoteAssetForPublishing,
+  removePanelFromPage,
 } from '../src/project-package.ts'
 
 const traceableComicBookProject = createComicBookProject('Neon Tomb Issue One', {
@@ -90,6 +93,65 @@ describe('comic-book creative project package', () => {
     assert.equal(imported.prompts.length, traceableComicBookProject.prompts.length)
     assert.equal(imported.assets.length, traceableComicBookProject.assets.length)
     assert.equal(imported.outputs.some((output) => output.format === 'json'), true)
+  })
+
+  it('normalizes a page with no panels to a zero panel count', () => {
+    const imported = parseProjectPackage(
+      JSON.stringify({
+        formatVersion: 'creative-project-package-v1',
+        projectType: 'comic-book',
+        title: 'Empty page',
+        scenes: [{ id: 'empty-page', panelCount: 99, panels: [] }],
+      }),
+    )
+
+    assert.equal(imported.scenes[0]?.panelCount, 0)
+    assert.equal(imported.scenes[0]?.panels.length, 0)
+  })
+
+  it('omits blank working notes from the queue handoff', () => {
+    const project = createComicBookProject('Notes', {
+      notes: ['  Keep the glyph  ', '', '   '],
+    })
+    const handoff = buildQueueHandoffPackage(project, '2026-04-27T01:55:00.000Z')
+
+    assert.deepEqual(handoff.publishingHandoff.notes, ['Keep the glyph'])
+  })
+
+  it('keeps panel numbers unique after a non-final panel is removed and another is added', () => {
+    const page = createPage({
+      id: 'page-1',
+      panels: [
+        createPanel({ id: 'panel-1', panelNumber: 1, dialogue: 'Open on the archive.' }),
+        createPanel({ id: 'panel-2', panelNumber: 2, dialogue: 'The door answers.' }),
+      ],
+    })
+
+    const afterRemoval = removePanelFromPage(page, 'panel-1')
+    assert.equal(afterRemoval.panels.length, 1)
+    assert.equal(afterRemoval.panels[0]?.id, 'panel-2')
+    assert.equal(afterRemoval.panels[0]?.panelNumber, 1)
+    assert.equal(afterRemoval.panels[0]?.dialogue, 'The door answers.')
+    assert.equal(afterRemoval.panelCount, 1)
+
+    const afterAdd = addPanelToPage(afterRemoval, { id: 'panel-3', dialogue: 'Vera steps through.' })
+    const numbers = afterAdd.panels.map((panel) => panel.panelNumber)
+    assert.deepEqual(
+      afterAdd.panels.map((panel) => panel.id),
+      ['panel-2', 'panel-3'],
+    )
+    assert.deepEqual(numbers, [1, 2])
+    assert.equal(new Set(numbers).size, numbers.length)
+    assert.equal(afterAdd.panelCount, 2)
+
+    const handoff = buildQueueHandoffPackage(
+      createComicBookProject('Panel numbers', { scenes: [afterAdd] }),
+      '2026-04-27T01:55:00.000Z',
+    )
+    assert.deepEqual(
+      handoff.comicVideoImport.pages[0]?.panels.map((panel) => panel.panelNumber),
+      [1, 2],
+    )
   })
 
   it('normalizes imported panel counts to the real panel list', () => {
@@ -241,7 +303,7 @@ describe('comic-book creative project package', () => {
         }),
       ],
     })
-    const copy = duplicatePage(page, 3)
+    const copy = duplicatePage(page)
 
     assert.notEqual(copy.id, page.id)
     assert.equal(copy.pageNumber, 3)
@@ -262,6 +324,30 @@ describe('comic-book creative project package', () => {
     assert.equal(copy.panels[0]?.action, 'Hand on the lock.')
   })
 
+  it('inserts the duplicate after its scene without colliding with author-edited page numbers', () => {
+    const scenes = [3, 1, 2, 8].map((pageNumber) => createPage({ id: `page-${pageNumber}`, pageNumber }))
+    const source = scenes[1]!
+    const copy = duplicatePage(source)
+    const inserted = insertDuplicatePage(scenes, source.id, copy)
+    const project = createComicBookProject('Authored Page Numbers', { scenes: inserted })
+    const exported = parseProjectPackage(JSON.stringify(project)).scenes
+
+    assert.deepEqual(exported.map((page) => page.id), ['page-3', 'page-1', copy.id, 'page-2', 'page-8'])
+    assert.deepEqual(exported.map((page) => page.pageNumber), [4, 1, 2, 3, 8])
+    assert.deepEqual(scenes.map((page) => page.pageNumber), [3, 1, 2, 8])
+    assert.equal(insertDuplicatePage(scenes, 'deleted-page', copy), scenes)
+  })
+
+  it('keeps legacy page labels intact when duplication would preserve invalid or colliding labels', () => {
+    for (const pageNumbers of [[1, 2, 2, 8], [1, 1, 2, 8], [1, 1.5, 2, 8], [-1, 1, 2, 8]]) {
+      const scenes = pageNumbers.map((pageNumber) => createPage({ pageNumber }))
+      const source = scenes[0]!
+
+      assert.equal(insertDuplicatePage(scenes, source.id, duplicatePage(source)), scenes)
+      assert.deepEqual(scenes.map((page) => page.pageNumber), pageNumbers)
+    }
+  })
+
   it('promotes reviewed assets into a GO publishing manifest without live connectors', () => {
     const approvedProject = promoteAssetForPublishing(
       traceableComicBookProject,
@@ -276,6 +362,20 @@ describe('comic-book creative project package', () => {
     assert.equal(manifest.readiness.percentComplete, 100)
     assert.equal(manifest.approvalPromotions[0]?.eligible, false)
     assert.equal(manifest.approvalPromotions[0]?.reason, 'Already approved for publishing handoff.')
+  })
+
+  it('keeps publishing at NO-GO when one page has no panels', () => {
+    const project = promoteAssetForPublishing(traceableComicBookProject, 'asset-1')
+    const manifest = buildPublishingPackageManifest({
+      ...project,
+      scenes: [
+        ...project.scenes,
+        createPage({ id: 'empty-page', pageNumber: 2, panels: [] }),
+      ],
+    })
+
+    assert.equal(manifest.readiness.goNoGo, 'NO-GO')
+    assert.equal(manifest.reviewChecklist.find((item) => item.id === 'comic-video-import-data')?.status, 'needs-work')
   })
 
   it('parses publishing manifests and rejects non-publishing artifacts', () => {

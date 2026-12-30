@@ -616,6 +616,28 @@ button.tiny {
   margin-bottom: 0.85rem;
 }
 
+.workbench-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+.workbench-toolbar .inline-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.25rem), 1fr));
+  gap: 0.5rem;
+}
+
+.workbench-toolbar button {
+  min-height: 44px;
+  border: 1px solid #a98174;
+}
+
+.workbench-toolbar button[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .insight-grid {
   display: grid;
   gap: 0.75rem;
